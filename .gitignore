@@ -1,0 +1,23 @@
+# build output
+build/
+cmake-build-*/
+compile_commands.json
+
+# market data and specs are large / third-party: never commit
+data/*
+!data/README.md
+!data/.gitkeep
+docs/specs/*.pdf
+
+# analysis artefacts
+analysis/.ipynb_checkpoints/
+*.hgrm
+*.perf
+perf.data*
+
+# editors
+.vscode/
+.idea/
+
+# macOS
+.DS_Store
