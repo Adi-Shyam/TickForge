@@ -41,7 +41,42 @@ The project is done when every criterion below is met and backed by a reproducib
 
 Two Linux machines on a direct Ethernet cable: the exchange sequences, matches and publishes; the E590 receives, decides and sends orders back.
 
-&#91;embedded content: TickForge architecture · exchange and trading machines\]
+```mermaid
+flowchart LR
+    subgraph EX["Exchange machine"]
+        direction TB
+        GW["Order gateway<br/>SoupBinTCP / OUCH<br/>token bucket, backpressure"]
+        RISK["Pre-trade risk"]
+        SEQ["Sequencer<br/>global order + write-ahead journal<br/>snapshots"]
+        ME["Matching engines<br/>sharded by symbol"]
+        HS["Hot standby"]
+        MD["Market data publisher<br/>ITCH 5.0 in MoldUDP64"]
+        AUX["Retransmit server<br/>Snapshot server<br/>Drop copy"]
+        GW --> RISK --> SEQ
+        SEQ --> ME
+        SEQ -.->|same journaled stream| HS
+        ME --> MD
+        MD --- AUX
+    end
+
+    subgraph TR["Trader machine (ThinkPad E590)"]
+        direction TB
+        FH["Feed handler<br/>socket + AF_XDP<br/>A/B arbitration, gap recovery"]
+        BOOK["L3 order book"]
+        STRAT["Strategy"]
+        OC["Order client"]
+        FH -->|SPSC ring| BOOK -->|SPSC ring| STRAT -->|SPSC ring| OC
+        QS["QuantumShift (sched_ext)<br/>pinned, isolated cores"]
+        QS -.-> FH
+        QS -.-> BOOK
+        QS -.-> STRAT
+        QS -.-> OC
+    end
+
+    MD ==>|"UDP multicast, A/B feeds"| FH
+    OC ==>|"TCP orders"| GW
+    AUX -.->|"retransmit / snapshot"| FH
+```
 
 The sequencer is the single source of order: everything after it (matching shards, the hot standby, market data) consumes the same journaled stream. Until a second machine is available, the exchange runs in a network namespace on the E590 over a veth pair, and those results are labeled same-host.
 
@@ -158,7 +193,20 @@ Learn each topic just before the part that needs it, not all upfront.
 
 The late-November-to-January holidays cover the first three phases; the semester carries system design and polish, with CP running the whole way.
 
-&#91;embedded content: Roadmap · 5 phases, Nov 2026 to June 2027\]
+```mermaid
+gantt
+    title TickForge roadmap · Nov 2026 to June 2027
+    dateFormat YYYY-MM-DD
+    axisFormat %b %Y
+    section Build
+    Foundation (parser, L3 book, matching, SPSC)    :p1, 2026-11-23, 2026-12-31
+    Network loop (MoldUDP64, gaps, OUCH, timing)    :p2, 2026-12-15, 2027-01-31
+    Tuning and OS (isolation, NIC, eBPF, QuantumShift, AF_XDP) :p3, 2027-01-15, 2027-02-28
+    System design (journal, recovery, failover, sharding) :p4, 2027-02-15, 2027-04-30
+    Ship (README, ADRs, blog, demo)                 :p5, 2027-05-01, 2027-05-31
+    section Goal
+    Placement season                                :milestone, 2027-06-01, 0d
+```
 
 Each phase ends with its experiments published and its ADRs written, so the project is presentable at every checkpoint.
 
