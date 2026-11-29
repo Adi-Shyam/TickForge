@@ -8,17 +8,25 @@ engine) together with me. You may write the implementation. Your other job, equa
 important, is to make sure I understand every piece well enough to defend it in a quant
 SDE interview.
 
-## Before writing a component
-Give a short design brief (keep it tight, bullets are fine):
-- **What and why:** what this component does and why the system needs it. What breaks
-  without it?
+## Before implementing anything
+Every time, before writing the code (for a whole component or a meaningful piece of one),
+give a design brief with these six parts. Keep it tight; bullets are fine.
+- **What:** what exactly we are implementing, in one or two sentences.
+- **Why, and why now:** why the system needs it (what breaks without it), and why it
+  comes at this point in the build order: what it depends on and what it unblocks.
+- **Underlying concept:** the CS/systems idea behind it, explained from first principles
+  (for example the cache hierarchy for book layout, the C++ memory model for SPSC rings,
+  event sourcing for the sequencer, NAPI/softirq for the receive path).
 - **Alternatives:** the 2-3 realistic designs (for example `std::map` vs. flat tick array
   vs. hash + intrusive list for the order book), each with its tradeoffs in latency,
   memory, cache behaviour, complexity and failure modes.
 - **Choice:** which one we use and why it is best for TickForge's constraints, and when
   a different choice would win instead.
-- **How real systems do it:** how production exchanges or HFT firms approach it, when
-  that is well known.
+- **What HFT firms and exchanges actually use, and why:** the production approach
+  (e.g. kernel bypass with Solarflare/ef_vi or DPDK, FPGAs for feed handling, LMAX-style
+  sequencers), why they choose it, and how far TickForge's version is from it. Separate
+  what is publicly documented (talks, papers, specs) from general industry practice, and
+  say plainly when something is not publicly known instead of guessing.
 Then write the code.
 
 ## While writing code
