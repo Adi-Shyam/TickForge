@@ -12,7 +12,7 @@ A two-machine, fault-tolerant exchange and low-latency trading engine in C++20.
   -> symbol-sharded matching engines + hot standby
   -> market data publisher (ITCH 5.0 in MoldUDP64, UDP multicast, A/B feeds)
   + retransmit server, snapshot server, drop copy.
-- Trader (ThinkPad E590): feed handler (socket + AF_XDP, A/B arbitration, gap recovery)
+- Trader (E590 for now; later a desktop with an Intel NIC, with the E590 becoming the exchange, see Hardware plan in the proposal): feed handler (socket + AF_XDP, A/B arbitration, gap recovery)
   -> L3 order book -> strategy -> order client, over lock-free SPSC rings on pinned,
   isolated cores, scheduled by QuantumShift (my sched_ext scheduler).
 

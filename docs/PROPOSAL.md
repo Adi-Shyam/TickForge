@@ -1,12 +1,12 @@
 # TickForge — Project Proposal
 
-Nov 7, 2026 · Adithya
+Nov 7, 2026 · Adithya · updated Nov 29, 2026
 
 ## Summary
 
 TickForge is a two-machine, fault-tolerant exchange and low-latency trading engine in C++20, built end to end and measured on real hardware by June 2027.
 
-An exchange machine replays a real NASDAQ trading day as ITCH 5.0 market data over UDP multicast. A trading machine (the ThinkPad E590) receives it, maintains full-depth order books, decides, and sends orders back over TCP. Every stage is timestamped, tuned and documented, from the NIC and the kernel scheduler (QuantumShift) up to sequencing, replication and crash recovery.
+An exchange machine replays a real NASDAQ trading day as ITCH 5.0 market data over UDP multicast. A trading machine receives it, maintains full-depth order books, decides, and sends orders back over TCP. Every stage is timestamped, tuned and documented, from the NIC and the kernel scheduler (QuantumShift) up to sequencing, replication and crash recovery.
 
 ## Why this project
 
@@ -27,7 +27,7 @@ The project is done when every criterion below is met and backed by a reproducib
 
 | Area | Success criterion |
 | --- | --- |
-| Correctness | The L3 book matches the reference for a full NASDAQ ITCH sample day, with zero mismatches |
+| Correctness | Over a full NASDAQ ITCH sample day, the fast L3 book agrees with a simple reference book after every message, and no book invariant is ever violated |
 | Determinism | Replaying a full day produces byte-identical exchange output |
 | Latency | p50, p99, p99.9 and max wire-to-wire tick-to-trade reported from HdrHistogram |
 | Tuning | Each optimization has its own before/after chart, one variable changed at a time |
@@ -35,11 +35,15 @@ The project is done when every criterion below is met and backed by a reproducib
 | Recovery | A process killed mid-session recovers from snapshot + journal with no lost state |
 | Failover | Killing the primary promotes the standby with no duplicate fills |
 | Networking | Gap recovery works under injected packet loss; socket vs. AF\_XDP compared |
-| Write-up | README, 15–20 ADRs, a blog post and a 3–5 minute demo video |
+| Robustness | Every protocol decoder survives continuous fuzzing with no crashes or sanitizer errors; CI is green on every commit to `main` |
+| Simulation | The exchange passes deterministic simulation runs with injected crashes, drops and reordering; any failure replays exactly from its seed |
+| Strategy | Queue position is tracked for every resting order, and the strategy's fill model is checked against the real day |
+| Reproducibility | One script regenerates every chart in `docs/results/` from raw data, with the hardware and kernel settings recorded |
+| Write-up | README, 15–20 ADRs, a short write-up per milestone, a final blog post and a 3–5 minute demo video |
 
 ## System architecture
 
-Two Linux machines on a direct Ethernet cable: the exchange sequences, matches and publishes; the E590 receives, decides and sends orders back.
+Two Linux machines on a direct Ethernet cable: the exchange sequences, matches and publishes; the trader receives, decides and sends orders back. See [Hardware plan](#hardware-plan) for which machine does what.
 
 ```mermaid
 flowchart TB
@@ -58,7 +62,7 @@ flowchart TB
         MD --- AUX
     end
 
-    subgraph TR["Trader machine (ThinkPad E590)"]
+    subgraph TR["Trader machine"]
         FH["Feed handler<br/>socket + AF_XDP<br/>A/B arbitration, gap recovery"]
         BOOK["L3 order book"]
         STRAT["Strategy"]
@@ -76,7 +80,7 @@ flowchart TB
     AUX -.->|"retransmit / snapshot"| FH
 ```
 
-The sequencer is the single source of order: everything after it (matching shards, the hot standby, market data) consumes the same journaled stream. Until a second machine is available, the exchange runs in a network namespace on the E590 over a veth pair, and those results are labeled same-host.
+The sequencer is the single source of order: everything after it (matching shards, the hot standby, market data) consumes the same journaled stream. Until a second machine is available, both sides run on the E590, with the exchange in a network namespace over a veth pair, and those results are labeled same-host.
 
 ## Components
 
@@ -93,11 +97,11 @@ Twenty-one components across four groups; each gets its own ADR before it is bui
 7. **Market data**: ITCH 5.0 in MoldUDP64 over UDP multicast; A/B feeds; retransmission server; snapshot server for late joiners.
 8. **Drop copy**: independent trade-confirmation stream for reconciliation.
 
-### B. Trading client (E590)
+### B. Trading client
 
 9. **Feed handler**: socket path (`SO_BUSY_POLL`, tuned buffers) and AF\_XDP path, benchmarked against each other; A/B arbitration; gap recovery; zero-copy, branch-light ITCH parsing with no heap allocation.
-10. **L3 order book**: full depth per order for every symbol; flat array indexed by price tick with pooled nodes, benchmarked against `std::map`.
-11. **Strategy**: simple market-making or book-imbalance logic; deliberately basic.
+10. **L3 order book**: full depth per order for every symbol; flat array indexed by price tick with pooled nodes, benchmarked against `std::map`. Verified by differential testing: a deliberately simple `std::map` reference book processes the same messages, and the two must agree after every message. Invariants are checked continuously: executes and cancels refer to live orders, quantities never go negative, and the book is never crossed outside auctions.
+11. **Strategy**: market making that knows its queue position. The L3 book tracks how much size sits ahead of each of our resting orders, and the strategy estimates fill probability from it. Book-imbalance signals sit on top. The trading logic stays simple; the queue model is what makes it realistic.
 12. **Order client**: pre-encoded binary messages, `TCP_NODELAY`, session and sequence management.
 13. **Lock-free pipeline**: SPSC rings between pinned threads, acquire/release ordering, cache-line padding, Disruptor-style stage handoff.
 
@@ -113,7 +117,7 @@ Twenty-one components across four groups; each gets its own ADR before it is bui
 18. **Latency measurement**: `rdtsc` at every stage boundary; HdrHistogram p50/p99/p99.9/p99.99/max; wire-to-wire tick-to-trade across the two machines.
 19. **Async binary logger**: hot path writes compact structs to a ring; a background thread formats and writes.
 20. **Dashboards**: Prometheus + Grafana for throughput, latency, queue depth, gaps, retransmits, risk rejects.
-21. **Testing**: unit tests; deterministic full-day replay with byte comparison; fault injection (packet drops, process kills, delays, slow consumer); failover tests.
+21. **Testing**: unit tests; deterministic full-day replay with byte comparison; fault injection (packet drops, process kills, delays, slow consumer); failover tests. Deterministic simulation testing: the whole exchange runs in a simulated world driven by one seed (simulated clock, network and disk), with crashes and faults injected, so every failure reproduces exactly. libFuzzer and sanitizers on every protocol decoder (ITCH, MoldUDP64, SoupBinTCP, OUCH). GitHub Actions CI builds and tests every push, and tracks benchmark results over time.
 
 ## Tech stack and repo
 
@@ -122,12 +126,12 @@ C++20 everywhere on the hot path, Linux 6.12+ for sched\_ext, Python only for an
 | Layer | Tools |
 | --- | --- |
 | Language | C++20; Python for analysis and plots |
-| Build and test | CMake, GoogleTest, Google Benchmark |
+| Build and test | CMake, GoogleTest, Google Benchmark, libFuzzer, ASan/UBSan/TSan, GitHub Actions |
 | Kernel | Linux 6.12+ (sched\_ext), libbpf, bpftrace, perf |
 | Networking | POSIX sockets, UDP multicast, AF\_XDP (libxdp) |
 | Observability | HdrHistogram, Prometheus, Grafana |
 | Data | NASDAQ TotalView-ITCH 5.0 sample files |
-| Hardware | E590 (trader) + second Linux machine (exchange), direct Ethernet cable |
+| Hardware | Trader: desktop or mini-PC with an Intel NIC; exchange: E590; direct Ethernet cable (see Hardware plan) |
 
 ```
 tickforge/
@@ -147,17 +151,33 @@ tickforge/
 ├── scheduler/       # QuantumShift sched_ext policy for the pipeline
 ├── tools/           # ITCH replayer, fault injector, eBPF scripts
 ├── bench/           # microbenchmarks + end-to-end latency harness
-├── tests/           # unit, replay, failover, fault injection
+├── tests/           # unit, replay, differential, fuzz, simulation, failover
 ├── analysis/        # notebooks, histogram plots
 ├── dashboards/      # Grafana configs
+├── scripts/         # reproduce.sh: regenerate every result from raw data
+├── .github/         # CI workflows (build, tests, sanitizers, fuzzing, benchmarks)
 └── docs/
     ├── adr/         # one design note per decision
     └── results/     # experiments with before/after charts
 ```
 
+## Hardware plan
+
+The E590 is the only Linux machine today, and most of the project runs fine on it. The parser, book, SPSC rings, tuning experiments and QuantumShift depend on the CPU and memory far more than the network card. It has an invariant TSC and hardware performance counters, so `rdtsc` timings and `perf stat` counts are real. Until a second machine arrives, both sides run on the E590, and those results are labelled same-host.
+
+**E590 limits and how to handle them**
+
+| Limit | Handling |
+| --- | --- |
+| 4 cores | Disable SMT (hyperthreads share L1/L2 and corrupt measurements); one core for housekeeping, the rest pinned to pipeline stages |
+| Laptop power management | Benchmark on AC power, turbo off, C-states limited, fixed frequency; record these settings with every result |
+| Likely Realtek NIC (check with `lspci`) | No hardware timestamps and only generic XDP; label socket/AF\_XDP results as such. No PCIe slot, and USB NICs add jitter, so the NIC can't be upgraded |
+
+**Second machine:** a used desktop or mini-PC with an Intel NIC: an i210 for hardware timestamps, or an X520/X710 for native AF\_XDP. It becomes the **trader**, so tick-to-trade and receive-path numbers come from the better NIC. The E590 becomes the **exchange**, which mainly needs CPU and a disk for the journal.
+
 ## Experiments
 
-Eight experiments, each published in `docs/results/` with method, raw data and a before/after chart. Change one variable at a time; report percentiles, never only averages.
+Nine experiments, each published in `docs/results/` with method, raw data and a before/after chart. Change one variable at a time; report percentiles, never only averages.
 
 | # | Experiment | Compare | Key metric |
 | --- | --- | --- | --- |
@@ -169,6 +189,9 @@ Eight experiments, each published in `docs/results/` with method, raw data and a
 | 6 | Recovery | Snapshot frequency | Recovery time |
 | 7 | Failover | Kill primary mid-session | Failover time, duplicate fills (must be 0) |
 | 8 | Packet loss | Injected drop rates | Gap recovery time, book correctness |
+| 9 | Queue position | Simple fill model vs. queue-position model, on the real day | Fill-prediction error, adverse selection |
+
+Every result records the CPU, kernel, NIC, SMT/turbo/C-state settings and git commit, and `scripts/reproduce.sh` regenerates it.
 
 Honesty rules: label same-host (namespace/veth) runs as such, not wire-to-wire; if QuantumShift does not beat `isolcpus`, report it and explain why.
 
@@ -186,6 +209,8 @@ Learn each topic just before the part that needs it, not all upfront.
 | Performance method | Benchmark design, percentiles, HdrHistogram, `perf`, flame graphs, eBPF | Brendan Gregg, *Systems Performance* and *BPF Performance Tools* | Latency lab, experiments |
 | Lock-free design | SPSC/MPSC rings, spinning vs. blocking, ABA, seqlock, Disruptor | Martin Fowler, "The LMAX Architecture"; Disruptor paper; Martin Thompson on mechanical sympathy | Pipeline, snapshots |
 | Distributed systems | Event sourcing, state machine replication, WAL, snapshots, partitioning, failover, CAP, backpressure, token bucket | Martin Kleppmann, *Designing Data-Intensive Applications* (replication, partitioning, logs) | Sequencer, recovery, gateway |
+| Market microstructure | Queue position, fill probability, adverse selection | Moallemi and Yuan, "A Model for Queue Position Valuation in a Limit Order Book"; Harris (as above) | Strategy, experiment 9 |
+| Testing | Differential testing, property-based tests, fuzzing, deterministic simulation | Will Wilson, "Testing Distributed Systems w/ Deterministic Simulation" (Strange Loop 2014); TigerBeetle's VOPR; libFuzzer docs | Book verification, decoders, exchange |
 
 ## Timeline
 
@@ -217,7 +242,8 @@ The biggest risk is breadth without depth; every mitigation below protects depth
 | Scope outruns time and CP slips | Keep weekly contests non-negotiable; finish each milestone fully before starting the next |
 | Order-book projects are common | Differentiate with real protocols, measured numbers, QuantumShift, networking depth and the write-up |
 | QuantumShift gain is small once cores are isolated | Test under shared-core load too; report honestly if `isolcpus` wins, and explain why |
-| Onboard NIC may be Realtek with weak native XDP and no HW timestamps | Check with `lspci` first; use generic XDP or software timestamps and label results accordingly |
+| Onboard NIC may be Realtek with weak native XDP and no HW timestamps | Check with `lspci` first; label E590 results accordingly; move the trader to the second machine with an Intel NIC (see Hardware plan) |
+| Every change goes straight to `main` | CI must pass before pushing; a failing build or test is fixed before the next commit |
 | Laptop numbers look slow next to production | Present the method and the deltas, never absolute competitiveness |
 | Same-host runs mislabeled as wire-to-wire | Label namespace/veth results clearly; get a second machine for true wire-to-wire |
 | Interviewers probe the weakest part | Only put on the resume what is built, measured and defensible |
@@ -228,7 +254,8 @@ The biggest risk is breadth without depth; every mitigation below protects depth
 
 - Open-source repo with a README: architecture diagram, results charts, reproduction steps
 - 15–20 ADRs in `docs/adr/`
-- A long-form blog post with the full story and numbers
+- A short write-up after each milestone, then a long-form blog post with the full story and numbers
+- `scripts/reproduce.sh`: clone, run, get the same charts
 - A 3–5 minute demo: live trading, killing the primary and watching failover, latency dashboards
 
 **Resume entry** (numbers filled in only after measuring)
@@ -275,10 +302,13 @@ What I measured afterwards, and whether the reasoning held.
 **Foundation (late Nov–Dec)**
 
 - [ ] Check NIC with `lspci`; install Linux 6.12+ on the E590
-- [ ] ITCH 5.0 parser + benchmark harness
-- [ ] L3 order book, verified against a full sample day
+- [ ] CMake skeleton + GitHub Actions CI (build, tests, sanitizers)
+- [ ] ITCH 5.0 parser + benchmark harness + fuzz target
+- [ ] Reference book + invariant checker
+- [ ] L3 order book, differentially verified against the reference over a full sample day
 - [ ] Matching engine (price-time, all order types)
 - [ ] SPSC rings + pinned-thread pipeline
+- [ ] Milestone write-up
 
 **Network loop (Dec–Jan)**
 
@@ -286,6 +316,9 @@ What I measured afterwards, and whether the reasoning held.
 - [ ] Gap detection + retransmission server
 - [ ] SoupBinTCP/OUCH-style order entry, end-to-end loop
 - [ ] `rdtsc` instrumentation + HdrHistogram reports
+- [ ] Queue-position tracking + strategy fill model (experiment 9)
+- [ ] Fuzz targets for MoldUDP64, SoupBinTCP, OUCH
+- [ ] Milestone write-up
 
 **Tuning and OS (Jan–Feb)**
 
@@ -293,7 +326,9 @@ What I measured afterwards, and whether the reasoning held.
 - [ ] NIC and socket tuning experiments
 - [ ] eBPF packet-path tracing
 - [ ] QuantumShift policy + scheduler comparison
+- [ ] Second machine with an Intel NIC; move the trader onto it
 - [ ] AF\_XDP receive path
+- [ ] Milestone write-up
 
 **System design (Feb–Apr)**
 
@@ -305,10 +340,13 @@ What I measured afterwards, and whether the reasoning held.
 - [ ] A/B feeds, snapshot server, drop copy
 - [ ] Async logger + Grafana dashboards
 - [ ] Deterministic replay + fault-injection suite
+- [ ] Deterministic simulation harness (seeded clock, network, disk)
+- [ ] Milestone write-up
 
 **Ship (May)**
 
 - [ ] README with charts
+- [ ] `scripts/reproduce.sh` regenerates every result
 - [ ] All ADRs written up
 - [ ] Blog post
 - [ ] Demo video
